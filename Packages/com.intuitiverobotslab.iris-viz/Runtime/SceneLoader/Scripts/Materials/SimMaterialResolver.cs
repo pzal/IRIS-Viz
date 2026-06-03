@@ -35,24 +35,32 @@ namespace IRIS.SceneLoader
                 return;
             }
 
+            Material material = CreateMaterialInstance(simVisual);
+            if (material == null) return;
+
+            renderer.sharedMaterial = material;
+        }
+
+        public Material CreateMaterialInstance(SimVisual simVisual)
+        {
             EnsureInitialized();
 
             IMaterialSetProfile profile = FindSupportingProfile(simVisual) ?? _defaultProfile;
             if (profile == null)
             {
                 Debug.LogWarning("No material profile available; renderer keeps its current material.");
-                return;
+                return null;
             }
 
             Material material = profile.CreateMaterialInstance(simVisual);
             if (material == null)
             {
                 Debug.LogWarning($"Profile '{profile.DisplayName}' returned a null material instance.");
-                return;
+                return null;
             }
 
             material.hideFlags = HideFlags.DontSave;
-            renderer.sharedMaterial = material;
+            return material;
         }
 
         public bool ApplyProfile(string profileName, Renderer renderer)

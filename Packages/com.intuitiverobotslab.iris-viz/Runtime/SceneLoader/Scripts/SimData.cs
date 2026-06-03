@@ -1,4 +1,5 @@
 using MessagePack;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace IRIS.SceneLoader
@@ -52,11 +53,17 @@ namespace IRIS.SceneLoader
         public SimTransform trans;
         [Key("visuals")]
         public SimVisual[] visuals;
+
+        [Key("contentHash")]
+        public string contentHash;
     }
 
     [MessagePackObject]
     public class SimMesh
     {
+        [Key("hash")]
+        public string hash;
+
         [Key("indices")]
         public byte[] indices;
         [Key("vertices")]
@@ -70,6 +77,9 @@ namespace IRIS.SceneLoader
     [MessagePackObject]
     public class SimMaterial
     {
+        [Key("hash")]
+        public string hash;
+
         [Key("color")]
         public float[] color;
         [Key("emissionColor")]
@@ -87,6 +97,9 @@ namespace IRIS.SceneLoader
     [MessagePackObject]
     public class SimTexture
     {
+        [Key("hash")]
+        public string hash;
+
         [Key("width")]
         public int width;
         [Key("height")]
@@ -125,6 +138,89 @@ namespace IRIS.SceneLoader
         public float[] rot;
         [Key("scale")]
         public float[] scale;
+    }
+
+    [MessagePackObject]
+    public class SimAssetBundle
+    {
+        [Key("meshes")]
+        public Dictionary<string, SimMesh> meshes;
+
+        [Key("textures")]
+        public Dictionary<string, SimTexture> textures;
+
+        [Key("materials")]
+        public Dictionary<string, SimMaterial> materials;
+    }
+
+    [MessagePackObject]
+    public class SceneManifestPayload
+    {
+        [Key("version")]
+        public int version;
+
+        [Key("config")]
+        public SimSceneConfig config;
+
+        [Key("objects")]
+        public SimObject[] objects;
+
+        [Key("sceneHash")]
+        public string sceneHash;
+    }
+
+    [MessagePackObject]
+    public class AssetHashSetPayload
+    {
+        [Key("meshes")]
+        public string[] meshes;
+
+        [Key("textures")]
+        public string[] textures;
+
+        [Key("materials")]
+        public string[] materials;
+    }
+
+    [MessagePackObject]
+    public class AssetRequestPayload
+    {
+        [Key("version")]
+        public int version;
+
+        [Key("requestId")]
+        public string requestId;
+
+        [Key("sceneHash")]
+        public string sceneHash;
+
+        [Key("meshes")]
+        public string[] meshes;
+
+        [Key("textures")]
+        public string[] textures;
+
+        [Key("materials")]
+        public string[] materials;
+    }
+
+    [MessagePackObject]
+    public class AssetResponsePayload
+    {
+        [Key("version")]
+        public int version;
+
+        [Key("requestId")]
+        public string requestId;
+
+        [Key("sceneHash")]
+        public string sceneHash;
+
+        [Key("assets")]
+        public SimAssetBundle assets;
+
+        [Key("missing")]
+        public AssetHashSetPayload missing;
     }
 
 }

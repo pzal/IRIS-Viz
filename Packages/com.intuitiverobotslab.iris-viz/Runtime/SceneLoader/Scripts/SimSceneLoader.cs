@@ -11,12 +11,20 @@ namespace IRIS.SceneLoader
     public class SimSceneLoader : MonoBehaviour
     {
         private SimMaterialResolver materialResolver;
+        private SimAssetCache assetCache = new();
         private Dictionary<string, GameObject> _simObjectDict = new();
         private Dictionary<string, Transform> _simObjTransDict = new();
+        private Dictionary<string, string> _simObjectContentHashes = new();
+        private Dictionary<string, SimAssetCache.AssetRefs> _simObjectAssetRefs = new();
 
         void Awake()
         {
             materialResolver = SimSceneSpawner.Instance.GetMaterialResolver();
+        }
+
+        public void SetAssetCache(SimAssetCache cache)
+        {
+            assetCache = cache ?? new SimAssetCache();
         }
 
         public void InitializeServices(string sceneName)
@@ -58,6 +66,73 @@ namespace IRIS.SceneLoader
             return ResponseStatus.SUCCESS;
         }
 
+        public void ReconcileScene(SimSceneConfig config, SimObject[] objects)
+        {
+            if (config != null && !string.IsNullOrEmpty(config.name))
+            {
+                gameObject.name = config.name;
+            }
+
+            if (assetCache == null)
+            {
+                assetCache = new SimAssetCache();
+            }
+
+            objects ??= Array.Empty<SimObject>();
+            assetCache.BeginSceneUpdate(objects);
+            try
+            {
+                HashSet<string> incomingNames = new();
+                foreach (SimObject obj in objects)
+                {
+                    if (obj != null && !string.IsNullOrEmpty(obj.name))
+                    {
+                        incomingNames.Add(obj.name);
+                    }
+                }
+
+                RemoveMissingObjects(incomingNames);
+
+                int preserved = 0;
+                int rebuilt = 0;
+                int created = 0;
+                foreach (SimObject obj in objects)
+                {
+                    if (obj == null || string.IsNullOrEmpty(obj.name)) continue;
+
+                    if (_simObjectDict.TryGetValue(obj.name, out GameObject existing))
+                    {
+                        _simObjectContentHashes.TryGetValue(obj.name, out string existingHash);
+                        if (!string.IsNullOrEmpty(obj.contentHash) &&
+                            string.Equals(existingHash, obj.contentHash, StringComparison.Ordinal))
+                        {
+                            ApplyTransform(existing.transform, obj.trans);
+                            preserved++;
+                            continue;
+                        }
+
+                        DestroySimObjectTree(obj.name);
+                        rebuilt++;
+                    }
+                    else
+                    {
+                        created++;
+                    }
+
+                    CreateSimObject(obj);
+                    _simObjectContentHashes[obj.name] = obj.contentHash;
+                }
+
+                Debug.Log(
+                    $"ReconcileScene objects={objects.Length} preserved={preserved} created={created} rebuilt={rebuilt} live={_simObjectDict.Count}"
+                );
+            }
+            finally
+            {
+                assetCache.EndSceneUpdate();
+            }
+        }
+
         public void CreateSimObject(SimObject simObject)
         {
             if (_simObjectDict.ContainsKey(simObject.name))
@@ -76,6 +151,10 @@ namespace IRIS.SceneLoader
                 newSimGameObject.transform.SetParent(_simObjTransDict[simObject.parent], false);
             }
             RegisterGameObject(simObject, newSimGameObject);
+            if (!string.IsNullOrEmpty(simObject.contentHash))
+            {
+                _simObjectContentHashes[simObject.name] = simObject.contentHash;
+            }
             ApplyTransform(newSimGameObject.transform, simObject.trans);
             if (simObject.visuals != null)
             {
@@ -88,6 +167,99 @@ namespace IRIS.SceneLoader
                         visualObj.transform.SetParent(newSimGameObject.transform, false);
                     }
                 }
+            }
+            if (assetCache == null)
+            {
+                assetCache = new SimAssetCache();
+            }
+            _simObjectAssetRefs[simObject.name] = assetCache.RetainObjectAssets(simObject);
+        }
+
+        private void RemoveMissingObjects(HashSet<string> incomingNames)
+        {
+            List<string> oldNames = new(_simObjectDict.Keys);
+            oldNames.Sort((a, b) => ObjectDepth(b).CompareTo(ObjectDepth(a)));
+            foreach (string oldName in oldNames)
+            {
+                if (!incomingNames.Contains(oldName))
+                {
+                    DestroySimObjectTree(oldName);
+                }
+            }
+        }
+
+        private int ObjectDepth(string name)
+        {
+            if (!_simObjTransDict.TryGetValue(name, out Transform target) || target == null)
+            {
+                return 0;
+            }
+
+            int depth = 0;
+            Transform current = target;
+            while (current != null && current != transform)
+            {
+                depth++;
+                current = current.parent;
+            }
+
+            return depth;
+        }
+
+        private void DestroySimObjectTree(string name)
+        {
+            if (!_simObjectDict.TryGetValue(name, out GameObject root) || root == null)
+            {
+                _simObjectDict.Remove(name);
+                _simObjTransDict.Remove(name);
+                _simObjectContentHashes.Remove(name);
+                ReleaseSimObjectAssetRefs(name);
+                return;
+            }
+
+            Transform rootTransform = root.transform;
+            List<string> removedNames = new();
+            foreach (var entry in _simObjTransDict)
+            {
+                Transform candidate = entry.Value;
+                if (candidate == null ||
+                    candidate == rootTransform ||
+                    candidate.IsChildOf(rootTransform))
+                {
+                    removedNames.Add(entry.Key);
+                }
+            }
+
+            foreach (string removedName in removedNames)
+            {
+                _simObjectDict.Remove(removedName);
+                _simObjTransDict.Remove(removedName);
+                _simObjectContentHashes.Remove(removedName);
+            }
+
+            DestroyImmediate(root);
+
+            foreach (string removedName in removedNames)
+            {
+                ReleaseSimObjectAssetRefs(removedName);
+            }
+        }
+
+        private void ReleaseSimObjectAssetRefs(string name)
+        {
+            if (_simObjectAssetRefs.TryGetValue(name, out SimAssetCache.AssetRefs refs))
+            {
+                assetCache?.ReleaseObjectAssets(refs);
+                _simObjectAssetRefs.Remove(name);
+            }
+        }
+
+        private void ReleaseAllObjectAssetRefs()
+        {
+            List<string> names = new(_simObjectAssetRefs.Keys);
+            foreach (string name in names)
+            {
+                ReleaseSimObjectAssetRefs(name);
             }
         }
 
@@ -124,7 +296,13 @@ namespace IRIS.SceneLoader
                         Debug.LogWarning($"SimVisual {simVisual.name} has no mesh data, creating an empty GameObject.");
                         return null;
                     }
-                    BuildMesh(simVisual.mesh, visualObj);
+                    Mesh mesh = ResolveMesh(simVisual.mesh, simVisual.name);
+                    if (mesh == null)
+                    {
+                        Debug.LogWarning($"SimVisual {simVisual.name} mesh could not be resolved.");
+                        return null;
+                    }
+                    visualObj.GetComponent<MeshFilter>().sharedMesh = mesh;
                     break;
                 default:
                     Debug.LogWarning($"Unknown SimVisual type {simVisual.type}, creating an empty GameObject.");
@@ -133,30 +311,92 @@ namespace IRIS.SceneLoader
             Renderer visualRenderer = visualObj.GetComponent<Renderer>();
             if (visualRenderer != null)
             {
-                materialResolver.ApplyMaterial(simVisual, visualRenderer);
-            }
-            if (simVisual.material.texture != null)
-            {
-                BuildTexture(simVisual.material.texture, visualRenderer.material);
+                ApplyMaterial(simVisual, visualRenderer);
             }
             ApplyTransform(visualObj.transform, simVisual.trans);
             return visualObj;
         }
 
+        private Mesh ResolveMesh(SimMesh simMesh, string name)
+        {
+            if (assetCache == null)
+            {
+                assetCache = new SimAssetCache();
+            }
+
+            return assetCache.GetOrCreateMesh(simMesh, name);
+        }
+
+        private void ApplyMaterial(SimVisual simVisual, Renderer renderer)
+        {
+            if (simVisual.material == null)
+            {
+                materialResolver.ApplyMaterial(simVisual, renderer);
+                return;
+            }
+
+            if (assetCache == null)
+            {
+                assetCache = new SimAssetCache();
+            }
+
+            Material material = assetCache.GetOrCreateMaterial(
+                simVisual.material,
+                materialDef =>
+                {
+                    SimVisual resolvedVisual = new SimVisual
+                    {
+                        name = simVisual.name,
+                        type = simVisual.type,
+                        mesh = simVisual.mesh,
+                        material = materialDef,
+                        trans = simVisual.trans
+                    };
+                    Material created = materialResolver.CreateMaterialInstance(resolvedVisual);
+                    ApplyTexture(materialDef, created);
+                    return created;
+                }
+            );
+
+            if (material != null)
+            {
+                renderer.sharedMaterial = material;
+            }
+        }
+
+        private void ApplyTexture(SimMaterial materialDef, Material material)
+        {
+            if (materialDef?.texture == null || material == null) return;
+
+            SimTexture textureDef = assetCache.ResolveTextureDefinition(materialDef.texture);
+            Texture2D texture = assetCache.GetOrCreateTexture(textureDef ?? materialDef.texture);
+            if (texture == null) return;
+
+            material.mainTexture = texture;
+            float[] textureScale = textureDef?.textureScale ?? materialDef.texture.textureScale;
+            if (textureScale != null && textureScale.Length >= 2)
+            {
+                material.mainTextureScale = new Vector2(textureScale[0], textureScale[1]);
+            }
+            else
+            {
+                material.mainTextureScale = Vector2.one;
+            }
+        }
 
         public void BuildMesh(SimMesh simMesh, GameObject visualObj)
         {
             Debug.Log($"Building mesh for {visualObj.name}");
             MeshFilter meshFilter = visualObj.GetComponent<MeshFilter>();
-            meshFilter.mesh = new Mesh();
-            meshFilter.mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-            meshFilter.mesh.name = $"{visualObj.name}_Mesh";
-            meshFilter.mesh.vertices = DecodeArray<Vector3>(simMesh.vertices, 0, simMesh.vertices.Length);
-            meshFilter.mesh.normals = DecodeArray<Vector3>(simMesh.normals, 0, simMesh.normals.Length);
-            meshFilter.mesh.triangles = DecodeArray<int>(simMesh.indices, 0, simMesh.indices.Length);
+            meshFilter.sharedMesh = new Mesh();
+            meshFilter.sharedMesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            meshFilter.sharedMesh.name = $"{visualObj.name}_Mesh";
+            meshFilter.sharedMesh.vertices = DecodeArray<Vector3>(simMesh.vertices, 0, simMesh.vertices.Length);
+            meshFilter.sharedMesh.normals = DecodeArray<Vector3>(simMesh.normals, 0, simMesh.normals.Length);
+            meshFilter.sharedMesh.triangles = DecodeArray<int>(simMesh.indices, 0, simMesh.indices.Length);
             if (simMesh.uv != null)
             {
-                meshFilter.mesh.uv = DecodeArray<Vector2>(simMesh.uv, 0, simMesh.uv.Length);
+                meshFilter.sharedMesh.uv = DecodeArray<Vector2>(simMesh.uv, 0, simMesh.uv.Length);
             }
         }
 
@@ -202,8 +442,11 @@ namespace IRIS.SceneLoader
             Debug.LogWarning($"Destroying SimSceneLoader for scene {gameObject.name}");
             IRISXRNode.Instance.ServiceManager.UnregisterServiceCallback($"{gameObject.name}/CreateSimObject");
             IRISXRNode.Instance.ServiceManager.UnregisterServiceCallback($"{gameObject.name}/SubscribeRigidObjectsController");
+            ReleaseAllObjectAssetRefs();
             _simObjectDict.Clear();
             _simObjTransDict.Clear();
+            _simObjectContentHashes.Clear();
+            _simObjectAssetRefs.Clear();
             materialResolver?.Cleanup();
             Debug.LogWarning($"SimSceneLoader for scene {gameObject.name} destroyed");
         }
